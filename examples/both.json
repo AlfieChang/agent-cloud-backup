@@ -1,0 +1,30 @@
+{
+  "state_dir": "~/.agent-cloud-backup",
+  "targets": {
+    "ssh": {
+      "host": "backup-host",
+      "folder": "agent-core",
+      "reserve_gib": 5,
+      "profile": "core",
+      "sources": [
+        "~/.codex/sessions",
+        "~/.codex/skills"
+      ],
+      "exclude": [
+        "work",
+        "*.zip"
+      ]
+    },
+    "baidu": {
+      "app_name": "YourAppName",
+      "folder": "agent-full",
+      "app_key_env": "BAIDU_APP_KEY",
+      "secret_key_env": "BAIDU_SECRET_KEY",
+      "profile": "full",
+      "sources": [
+        "~/.codex/sessions",
+        "~/.codex/skills"
+      ]
+    }
+  }
+}

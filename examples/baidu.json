@@ -1,0 +1,16 @@
+{
+  "state_dir": "~/.agent-cloud-backup",
+  "targets": {
+    "baidu": {
+      "app_name": "YourAppName",
+      "folder": "agent-full",
+      "app_key_env": "BAIDU_APP_KEY",
+      "secret_key_env": "BAIDU_SECRET_KEY",
+      "profile": "full",
+      "sources": [
+        "~/.codex/sessions",
+        "~/.codex/skills"
+      ]
+    }
+  }
+}

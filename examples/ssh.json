@@ -1,0 +1,19 @@
+{
+  "state_dir": "~/.agent-cloud-backup",
+  "targets": {
+    "ssh": {
+      "host": "backup-host",
+      "folder": "agent-core",
+      "reserve_gib": 5,
+      "profile": "core",
+      "sources": [
+        "~/.codex/sessions",
+        "~/.codex/skills"
+      ],
+      "exclude": [
+        "work",
+        "*.zip"
+      ]
+    }
+  }
+}
