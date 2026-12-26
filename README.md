@@ -77,3 +77,15 @@ python -m unittest discover -v -s tests
 ```
 
 测试使用真实 Restic、临时目录和模拟存储。缺少 restic 会跳过恢复集成测试。请自行验证真实网盘授权和 Linux 主机权限。[Linux 接收端测试和可选自动测试配置](docs/linux-tests.md)与 Windows DPAPI 测试分别在对应平台运行。测试不需要真实账号。
+
+
+## 参与维护
+
+[Agent 协作规范](AGENTS.md) · [Git 工作流](docs/agent-workflow.md) · [贡献说明](CONTRIBUTING.md) · [变更记录](CHANGELOG.md) · [安全与隐私](SECURITY.md)
+
+本地发布前按路径核对暂存区和敏感数据边界。以下命令仅检查代码仓库，不部署服务或变更远程设置。
+
+~~~sh
+python -B -X utf8 tools/test_check_repo.py -v
+python -B -X utf8 tools/check_repo.py --head
+~~~
