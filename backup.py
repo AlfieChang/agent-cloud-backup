@@ -1,4 +1,4 @@
-"""Encrypted local snapshots with independently retryable, append-only mirrors."""
+"""Encrypted snapshots with direct cloud storage or local mirrors."""
 from __future__ import annotations
 
 import argparse
@@ -17,6 +17,9 @@ import subprocess
 import sys
 import tempfile
 import time
+
+if __name__ == "__main__":
+    sys.modules["backup"] = sys.modules[__name__]
 
 TARGETS = ("ssh", "baidu")
 GIB = 1024**3
@@ -98,6 +101,8 @@ def settings(path):
     if set(cfg["targets"]) - set(TARGETS):
         raise Problem("unknown_target")
     for target in cfg["targets"].values():
+        if target.get("mode", "mirror") not in ("mirror", "direct"):
+            raise Problem("unknown_mode")
         if target.get("profile", "full") not in PROFILES:
             raise Problem("unknown_profile")
         if not isinstance(target.get("sources"), list) or not target["sources"]:
@@ -126,7 +131,8 @@ def set_password(base):
     if os.name != "nt":
         raise Problem("use_RESTIC_PASSWORD_on_this_platform")
     from baidu import _dpapi as protect
-    if any((base / n / "repo/config").exists() for n in TARGETS):
+    if any((base / n / item).exists() for n in TARGETS
+           for item in ("repo/config", "seed/config", "direct-config.json")):
         raise Problem("repository_exists_use_original_password")
     secret = getpass.getpass("Backup password: ")
     if not secret or secret != getpass.getpass("Repeat password: "):
@@ -135,13 +141,17 @@ def set_password(base):
         out.write(protect(secret.encode(), True))
 
 
-def rest(folder, *args, stream=False, minimum=0):
+def rest(folder, *args, stream=False, minimum=0, repo=None):
     exe = shutil.which("restic")
     if not exe:
         raise Problem("restic_not_on_PATH")
     env = {k: v for k, v in os.environ.items() if not k.startswith("RESTIC_")}
     env["RESTIC_PASSWORD"] = password(folder.parent)
-    cmd = [exe, "--no-cache", "-r", folder / "repo", *args]
+    options = []
+    if isinstance(repo, str):
+        options = ["--stuck-request-timeout", "30m", "-o", "rest.connections=2"]
+    env.update(TMP=str(folder), TEMP=str(folder), TMPDIR=str(folder))
+    cmd = [exe, "--no-cache", *options, "-r", repo or folder / "repo", *args]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           creationflags=flags, env=env) as child:
@@ -163,7 +173,7 @@ def rest(folder, *args, stream=False, minimum=0):
     return summary
 
 
-def snapshot(folder, cfg):
+def snapshot(folder, cfg, remote=None):
     floor = int(float(cfg.get("local_reserve_gib", 5)) * GIB)
     if floor < 0 or shutil.disk_usage(folder).free < floor:
         raise Problem("low_space")
@@ -172,7 +182,7 @@ def snapshot(folder, cfg):
     if any(not item.exists() for item in roots + databases):
         raise Problem("missing_source")
     repo = folder / "repo"
-    if not (repo / "config").is_file():
+    if not remote and not (repo / "config").is_file():
         if (folder / "queue").exists() or repo.exists():
             raise Problem("missing_repository_config")
         rest(folder, "init")
@@ -181,7 +191,8 @@ def snapshot(folder, cfg):
     excludes = DEFAULT_EXCLUDES + PROFILES[cfg.get("profile", "full")] + cfg.get("exclude", [])
     for pattern in excludes:
         args.extend(["--iexclude", pattern])
-    with tempfile.TemporaryDirectory(prefix="metadata-", dir=folder) as tmp:
+    prefix = "metadata-direct-" if remote else "metadata-"
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=folder) as tmp:
         stage = Path(tmp)
         mapping = {}
         for i, db in enumerate(databases):
@@ -190,15 +201,28 @@ def snapshot(folder, cfg):
                 args.extend(["--exclude", "**/" + db.name + suffix])
             with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as src, \
                     contextlib.closing(sqlite3.connect(stage / name)) as dst:
-                src.backup(dst)
+                src.execute("BEGIN")
+                src.execute("SELECT count(*) FROM sqlite_master").fetchone()
+                cap = int(float(cfg.get("sqlite_limit_gib", 2)) * GIB) if remote else None
+                used = sum(p.stat().st_size for p in stage.iterdir())
+                page_size = src.execute("PRAGMA page_size").fetchone()[0]
+                def guard(status, remaining, pages):
+                    if ((cap is not None and used + pages * page_size > cap)
+                            or shutil.disk_usage(folder).free < floor):
+                        raise Problem("sqlite_staging_limit")
+                guard(0, 0, src.execute("PRAGMA page_count").fetchone()[0])
+                src.backup(dst, pages=256, progress=guard)
+                src.rollback()
                 if dst.execute("PRAGMA quick_check").fetchone() != ("ok",):
                     raise Problem("sqlite_check_failed")
             mapping[name] = str(db)
         save(stage / "restore-map.json", {"sources": list(map(str, roots)), "sqlite": mapping})
-        summary = rest(folder, *args, *roots, stage, stream=True, minimum=floor)
+        summary = rest(folder, *args, *roots, stage, stream=True, minimum=floor, repo=remote)
     sid = (summary or {}).get("snapshot_id", "")
-    if not re.fullmatch(HEX, sid) or not (repo / "snapshots" / sid).is_file():
+    if not re.fullmatch(HEX, sid) or (not remote and not (repo / "snapshots" / sid).is_file()):
         raise Problem("no_complete_snapshot")
+    if remote:
+        return sid
     rest(folder, "check")
     files = {}
     for obj in repo.rglob("*"):
@@ -341,6 +365,10 @@ def report(folder):
     result = {"target": folder.name, "queued": len(rows) - len(sent)}
     for name, group in (("local", rows), ("cloud", sent)):
         result[name] = group[-1]["time"] if group else None
+    if (folder / "direct-config.json").exists():
+        confirmed = read(folder / "direct.json", {})
+        result.update(mode="direct", local=None, cloud=confirmed.get("time", result["cloud"]),
+                      confirmed=confirmed)
     for name in ("snapshot", "sync", "audit"):
         result[name] = read(folder / (name + ".json"), {})
     return result
@@ -357,7 +385,14 @@ def health(base, cfg):
             if r[phase].get("failures", 0) >= 3:
                 alerts.append(name + "." + phase + "_failed")
         start = read(folder / "started.json", now)
-        if now - (r["local"] or start) > 86400:
+        if cfg["targets"][name].get("mode") == "direct":
+            if now - (r["cloud"] or start) > 172800:
+                alerts.append(name + ".late_snapshot")
+            active = read(folder / "active.json", {})
+            if active and now - max(active["time"], read(folder / "progress.json", {}).get("time", 0)) > 3600:
+                alerts.append(name + ".stalled")
+            continue
+        if now - (r["local"] or start) > 172800:
             alerts.append(name + ".late_snapshot")
         if now - (r["cloud"] or start) > 172800:
             alerts.append(name + ".late_upload")
@@ -381,18 +416,42 @@ def health(base, cfg):
 def work(folder, cfg, action):
     phase = "snapshot" if action == "tick" else action
     state = folder / (phase + ".json")
-    with lock(folder / ("snapshot.lock" if phase == "snapshot" else "transfer.lock")):
+    direct = cfg.get("mode") == "direct"
+    with contextlib.ExitStack() as locks:
+        if direct or phase == "snapshot":
+            locks.enter_context(lock(folder / "snapshot.lock"))
+        if direct or phase != "snapshot":
+            locks.enter_context(lock(folder / "transfer.lock"))
+        if not direct and (folder / "direct-config.json").exists():
+            raise Problem("direct_repository_cannot_resume_mirroring")
         old = read(state, {})
         if action == "tick":
             last = max((r["time"] for r in queue(folder)), default=0)
+            if direct:
+                last = read(folder / "direct.json", {}).get("started", last)
             if not due(last, time.time(), idle()):
                 return
-        if phase == "sync" and not pending(folder):
+        if direct and phase == "sync":
+            last = read(folder / "direct.json", {}).get("time", 0)
+            if not last or (old.get("success", 0) >= last and time.time() - old["success"] < 21600):
+                return
+        if not direct and phase == "sync" and not pending(folder):
             return
         if action in ("tick", "sync") and old.get("retry_at", 0) > time.time():
             return
         try:
-            if phase == "snapshot":
+            if direct:
+                from direct import run
+                if phase == "snapshot":
+                    if any(not resolve(p).exists() for p in cfg["sources"] + cfg.get("sqlite", [])):
+                        raise Problem("missing_source")
+                    save(folder / "active.json", {"time": time.time()})
+                try:
+                    run(folder, cfg, phase)
+                finally:
+                    if phase == "snapshot":
+                        (folder / "active.json").unlink(missing_ok=True)
+            elif phase == "snapshot":
                 print(folder.name, "snapshot", snapshot(folder, cfg))
             else:
                 store = backend(folder, cfg)
@@ -455,23 +514,29 @@ def main():
         return 0
     if args.action == "health":
         return int(health(base, cfg))
-    result = 0
-    for name, target in cfg["targets"].items():
-        if args.target and name != args.target:
-            continue
+
+    def execute(name):
+        target = cfg["targets"][name]
         folder = base / name
         try:
             if args.action == "status":
                 print(json.dumps(report(folder)))
-            elif args.action == "check":
+            elif args.action == "check" and target.get("mode") != "direct":
                 rest(folder, "check", "--read-data")
                 print(name, "local repository verified")
             else:
                 work(folder, target, args.action)
         except Exception as exc:
             print(name, safe(exc), file=sys.stderr)
-            result = 1
-    return result
+            return 1
+        return 0
+
+    names = [name for name in cfg["targets"] if not args.target or name == args.target]
+    if len(names) > 1 and args.action in ("tick", "snapshot"):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=len(names)) as pool:
+            return max(pool.map(execute, names))
+    return max(map(execute, names), default=0)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@
       "folder": "agent-full",
       "app_key_env": "BAIDU_APP_KEY",
       "secret_key_env": "BAIDU_SECRET_KEY",
+      "mode": "direct",
       "profile": "full",
       "sources": [
         "~/.codex/sessions",

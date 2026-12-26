@@ -128,6 +128,30 @@ def main():
             walk(root, "")
             reply("done")
             continue
+        if isinstance(request, dict) and "read" in request:
+            parts = request["read"]
+            parent = os.dup(root)
+            try:
+                for name in parts[:-1]:
+                    if not re.fullmatch(r"[\w][\w.-]{0,159}", name):
+                        raise ValueError()
+                    nxt = os.open(name, directory, dir_fd=parent)
+                    os.close(parent)
+                    parent = nxt
+                if not re.fullmatch(r"[\w][\w.-]{0,159}", parts[-1]):
+                    raise ValueError()
+                fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                with os.fdopen(fd, "rb") as source:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_size != request["size"]:
+                        raise ValueError()
+                    reply("read")
+                    for block in iter(lambda: source.read(1024 * 1024), b""):
+                        sys.stdout.buffer.write(block)
+                    sys.stdout.buffer.flush()
+            finally:
+                os.close(parent)
+            continue
         parts, size, digest = request
         parent = os.dup(root)
         try:
@@ -222,6 +246,21 @@ class SSHStore:
         if status != "ok":
             self.close()
             raise OSError("SSH object failed verification")
+
+    def get(self, rel, size):
+        parts = _parts(rel)
+        try:
+            self._start()
+            self._line({"read": parts, "size": size})
+            if self._response() != "read":
+                raise OSError("SSH object unavailable")
+            data = self.proc.stdout.read(size)
+            if len(data) != size:
+                raise OSError("SSH short read")
+            return data
+        except BaseException:
+            self.close()
+            raise
 
     def inventory(self) -> dict[str, int]:
         files = {}

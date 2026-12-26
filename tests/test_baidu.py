@@ -63,6 +63,15 @@ class BackendTests(unittest.TestCase):
                 with self.assertRaisesRegex(baidu.BaiduError, "conflict"):
                     self.client.put("config", self.file)
 
+    def test_read_by_id(self):
+        item = dict(path=self.client.base + "/config", size=5, fs_id=42, isdir=0)
+        link = dict(list=[dict(dlink="https://d.pcs.baidu.com/test")])
+        self.request.side_effect = [dict(list=[item]), link, b"hello", link, b"x"]
+        self.client.inventory()
+        self.assertEqual(self.client.get("config", 5), b"hello")
+        with self.assertRaises(baidu.BaiduError):
+            self.client.get("config", 5)
+
     def test_inventory(self):
         directory = self.client.base + "/data"
         self.request.side_effect = [dict(list=[dict(path=directory, isdir=1)]),

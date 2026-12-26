@@ -1,6 +1,6 @@
 # Linux 测试
 
-在 Linux 上安装 Python 3.11+ 和 restic，进入仓库根目录运行以下命令。测试使用临时目录和模拟凭据，不需要真实服务器或百度账号。
+在 Linux 上安装 Python 3.11+ 和 restic 0.18.1 或更新版，进入仓库根目录运行以下命令。测试使用临时目录和模拟凭据，不需要真实服务器或百度账号。
 
 ```sh
 set -eu
@@ -25,6 +25,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y restic
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+      - run: go install github.com/restic/restic/cmd/restic@v0.18.1
       - run: restic version && python3 -m unittest discover -v -s tests
 ```

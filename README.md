@@ -6,13 +6,15 @@
 | --- | --- | --- |
 | 只用网盘 | [baidu.json](examples/baidu.json) | 保留选定目录里的视频等大文件 |
 | 只用服务器 | [ssh.json](examples/ssh.json) | 优先保留文本、代码和技能 |
-| 两端都用 | [both.json](examples/both.json) | 每端独立快照、队列和重试，任一端可单独恢复其范围内的数据 |
+| 两端都用 | [both.json](examples/both.json) | 每端独立快照、确认和重试，任一端可单独恢复其范围内的数据 |
 
-**先用几个测试文件走完备份和[还原演练](RESTORE.md)，再接入真实资料。** 这是初版。自动化测试使用真实 restic、临时目录和模拟百度接口。请用自己的应用确认网盘权限、上传和下载。软件不会自动清理历史版本。
+**新示例默认使用云端直传。** Restic 在本机完成分块、去重、压缩和加密，再按对象上传。每端独立提交快照，不用在本机长期保留另一份完整仓库。源文件被删除后，历史快照仍可恢复。
+
+已有配置未设置 `mode` 时继续使用本地镜像。升级前请阅读 [直传工作原理与迁移步骤](docs/direct.md)。先用测试文件完成[还原演练](RESTORE.md)，再接入真实资料。程序不会自动删除旧仓库或云端历史。
 
 ## 1 · 选目录
 
-客户端安装 Python 3.11+ 和 [restic](https://github.com/restic/restic/releases)，确保都在 PATH 内。无需 pip 安装依赖。以下命令在源码根目录的 Windows PowerShell 中运行。
+客户端安装 Python 3.11+ 和 [restic](https://github.com/restic/restic/releases) 0.18.1 或更新版本，确保都在 PATH 内。无需 pip 安装依赖。以下命令在源码根目录的 Windows PowerShell 中运行。
 
 ```powershell
 python --version
@@ -27,7 +29,8 @@ notepad $cfg
 - 每个目标的 `sources` 都要单独填写。示例仅选 Codex 会话和 Skills。按实际位置加入归档会话、生成图片、WorkBuddy 项目、技能和独立的视频目录。只会备份已落盘且选中的内容。使用绝对路径或 `~/`，Windows JSON 可用正斜杠。
 - `full` 保留媒体，`core` 额外排除常见视频、音频、图像、压缩包和编译目录等。两者都排除常见密钥、缓存和 Git 历史。详见 [DEFAULT_EXCLUDES 和 PROFILES](backup.py)。`exclude` 可追加 restic 排除模式。文件名过滤无法识别对话中粘贴的秘密。不要直接选整个用户目录。
 - 运行中的 SQLite 库应在同一目标增加 `"sqlite": ["~/example/data.db"]`，程序会制作一致性副本，排除来源中所有同名数据库和旁文件。核对是否存在同名库。未配置的数据库请关掉应用后再备份，默认过滤部分 WAL 旁文件。其他文件没有跨文件事务保证。
-- `state_dir` 存放本地加密仓库及私有状态。选空间充足的私人目录，放在代码和备份来源之外。双端会占用两套仓库空间，另需数据库临时副本空间。每个目标可设置 `local_reserve_gib`，默认 5。配置文件也应放在备份范围之外。限制其他用户读取状态和配置，临时数据库与本地路径清单为明文。
+- `state_dir` 和配置文件均需放在源码及备份来源之外，限制其他用户访问。直传仅保留私有状态、初始仓库配置和加密密钥等小文件。数据库一致性副本和路径映射暂存为明文。每端的 `sqlite_limit_gib` 默认 2，`local_reserve_gib` 默认 5。只在该端使用 `"mode": "mirror"` 时才需要完整本地仓的空间。
+- 每个远端目录限一台设备、一个状态目录负责写入。请勿让其他客户端、定时任务或原生 Restic 同时写入。直传的临时锁不会传播到其他机器。
 
 ## 2 · 只准备选用的目标
 
@@ -35,7 +38,7 @@ notepad $cfg
 
 **百度网盘**　在[百度网盘开放平台](https://pan.baidu.com/union/)准备自己的个人应用，需支持设备授权及网盘读写。`app_name` 改成实际应用目录名，`folder` 为其下的独立目录。接口路径为 `/apps/<app_name>/<folder>`。Windows 上运行下节的 auth 后在本机终端输入 AppKey 和 SecretKey，再按浏览器提示授权。请勿分享设备码、授权截图和密钥。
 
-每台设备、每个仓库使用不同的空目录。不要把现有 SSH 别名改指另一台主机，也不要在原状态下换网盘账号。迁移时使用全新的状态目录和远端目录。
+每台设备、每个仓库使用不同的空目录。不要把现有 SSH 别名改指另一台主机，也不要在原状态下换网盘账号。切换账号或主机时使用全新的状态目录和远端目录。原镜像升级直传请保留原配置绑定。
 
 ## 3 · 首次运行
 
@@ -48,6 +51,8 @@ python backup.py --config $cfg auth
 python backup.py --config $cfg snapshot
 python backup.py --config $cfg sync
 python backup.py --config $cfg audit
+# 首次使用和切换前完整读检，可能产生较大下载流量
+python backup.py --config $cfg check
 python backup.py --config $cfg status
 ```
 
@@ -60,10 +65,10 @@ Linux 可用相同 Python 命令，跳过 password，由自己的凭据管理工
 [Windows 安装、预览和移除定时任务](docs/scheduling.md) · [新电脑还原提示词](RESTORE.md)
 
 - `tick` 每天本地时间 02:30–04:00 优先备份。错过后在空闲 10 分钟或距上次快照至少 36 小时时补跑。首次没有记录时可能立即执行。关机时无法运行。Linux 请自行定时调用 snapshot、sync、audit 和 health。
-- `snapshot` 生成本地增量快照，通过 restic 结构检查后入队。`sync --target ssh` 或 `sync --target baidu` 单独传输。中断后按已确认的对象续传，未完成的对象可能重传。先发数据再发快照，失败后按退避时间重试。双端独立调度上传。
-- `status` 中 `local` 和 `cloud` 是本地与已上传快照的创建时间（Unix 秒），`queued` 是待传快照数。检查两端各自时间和失败次数。`audit` 按远端文件名和大小核对，缺失后再执行 sync 补传。同名内容冲突需人工检查。审计无法识别同大小损坏，`check` 只完整读取本地仓库，请定期从云端下载做恢复演练。
-- `health` 检查连续失败、快照超过一天、上传超过两天和队列停滞。可在配置顶层加 `"alert_command": ["C:/Tools/notify.exe"]`，由自己的可信程序从标准输入读取 JSON 数组，例如 `["ssh.stalled"]`，自行接入 QQ 等通知渠道。相同告警一天内去重。电脑关机或任务本身停用时需另设外部监控。
-- 本地和云端历史会持续增长。请监控配额。不要手工删除仓库对象、执行 prune 或让多个客户端共写。程序避免主动覆盖冲突文件，无法防止有权限的其他程序删除备份。
+- 直传模式下，`snapshot` 直接向云仓写入。只有 Restic 成功退出且快照回读一致，才更新 `status` 的 `confirmed`。失败后由 `tick` 退避重试。`sync` 在新快照后或距上次成功复核满 6 小时检查最新回执。`audit` 检查仓库结构，`check` 从云端读取全部已索引数据。网盘接口调用、SSH 流量和耗时取决于仓库大小。
+- 镜像模式下，`snapshot` 生成本地快照，`sync` 发送队列，`audit` 按名称和大小核对云端并重新排队，`check` 完整读取本地仓。两个模式都支持加 `--target ssh` 或 `--target baidu` 单独操作。
+- `health` 检查连续失败、超过 48 小时未生成快照、镜像上传延迟及持续一小时无进展。可在配置顶层加 `"alert_command": ["C:/Tools/notify.exe"]`，由自己的可信程序从标准输入读取 JSON 数组，例如 `["ssh.stalled"]`，自行接入 QQ 等通知渠道。相同告警一天内去重。电脑关机或任务本身停用时需另设外部监控。
+- 云端历史和镜像模式的本地仓会持续增长。请监控配额。不要手工删除仓库对象、执行 prune 或让多个客户端共写。程序避免主动覆盖冲突文件，无法防止有权限的其他程序删除备份。
 
 ## 测试
 
@@ -71,4 +76,4 @@ Linux 可用相同 Python 命令，跳过 password，由自己的凭据管理工
 python -m unittest discover -v -s tests
 ```
 
-缺少 restic 会跳过恢复集成测试。[Linux 接收端测试和可选自动测试配置](docs/linux-tests.md)与 Windows DPAPI 测试分别在对应平台运行。测试不需要真实账号。
+测试使用真实 Restic、临时目录和模拟存储。缺少 restic 会跳过恢复集成测试。请自行验证真实网盘授权和 Linux 主机权限。[Linux 接收端测试和可选自动测试配置](docs/linux-tests.md)与 Windows DPAPI 测试分别在对应平台运行。测试不需要真实账号。

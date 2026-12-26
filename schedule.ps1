@@ -46,7 +46,8 @@ function New-BackupPlanEntry($Role, $Command, $Minutes, $At, $Login, $Hours) {
     }
 }
 $plan = @(
-    New-BackupPlanEntry 'tick' 'tick' 15 'Daily 02:30' $true 24
+    New-BackupPlanEntry 'tick-ssh' 'tick --target ssh' 15 'Daily 02:30' $true 24
+    New-BackupPlanEntry 'tick-baidu' 'tick --target baidu' 15 'Daily 02:30' $true 24
     New-BackupPlanEntry 'sync-ssh' 'sync --target ssh' 5 $null $false 36
     New-BackupPlanEntry 'sync-baidu' 'sync --target baidu' 5 $null $false 36
     New-BackupPlanEntry 'health' 'health' 15 $null $false 1
@@ -73,8 +74,11 @@ function Get-BackupTask($Item) {
     }
     $found[0]
 }
+# Include the v1 combined task in ownership checks and removal only.
+$legacy = New-BackupPlanEntry 'tick' 'tick' 15 'Daily 02:30' $true 24
+$registered = @($plan) + @($legacy)
 $existing = @{}
-foreach ($item in $plan) {
+foreach ($item in $registered) {
     $task = Get-BackupTask $item
     if ($null -ne $task) { $existing[$item.Name] = $task }
 }
@@ -82,7 +86,7 @@ if ($Mode -eq 'Remove') {
     if (@($existing.Values | Where-Object { $_.State -in 'Running','Queued' }).Count) {
         throw 'Wait for running jobs to finish before removing this schedule.'
     }
-    foreach ($item in $plan) {
+    foreach ($item in $registered) {
         if ($existing.ContainsKey($item.Name)) {
             $task = Get-BackupTask $item
             if ($task.State -in 'Running','Queued') { throw 'Job is active. Retry later.' }

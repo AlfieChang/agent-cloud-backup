@@ -4,7 +4,8 @@
     "ssh": {
       "host": "backup-host",
       "folder": "agent-core",
-      "reserve_gib": 5,
+      "reserve_gib": 10,
+      "mode": "direct",
       "profile": "core",
       "sources": [
         "~/.codex/sessions",
@@ -20,6 +21,7 @@
       "folder": "agent-full",
       "app_key_env": "BAIDU_APP_KEY",
       "secret_key_env": "BAIDU_SECRET_KEY",
+      "mode": "direct",
       "profile": "full",
       "sources": [
         "~/.codex/sessions",

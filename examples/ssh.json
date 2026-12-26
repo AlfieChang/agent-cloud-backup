@@ -4,7 +4,8 @@
     "ssh": {
       "host": "backup-host",
       "folder": "agent-core",
-      "reserve_gib": 5,
+      "reserve_gib": 10,
+      "mode": "direct",
       "profile": "core",
       "sources": [
         "~/.codex/sessions",

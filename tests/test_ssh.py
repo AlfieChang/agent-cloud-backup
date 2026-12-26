@@ -46,6 +46,14 @@ class SSHTests(unittest.TestCase):
             self.assertEqual(p.stdin.getvalue().count(self.obj.read_bytes()), 1)
             self.assertEqual(start.call_count, 1)
 
+    def test_binary_read(self):
+        proc = Mock()
+        proc.stdin = io.BytesIO()
+        proc.stdout = io.BytesIO(b'"ready"\n"read"\nabc\x00\n')
+        with patch("ssh_store.subprocess.Popen", return_value=proc):
+            self.assertEqual(self.store.get("keys/test", 5), b"abc\x00\n")
+        self.assertIn(b'"read": ["keys", "test"]', proc.stdin.getvalue())
+
     def test_missing_ack_is_an_error(self):
         p = Mock()
         p.stdin = io.BytesIO()
@@ -64,6 +72,7 @@ class SSHTests(unittest.TestCase):
             self.store.put(rel, self.obj)
             self.store.put(rel, self.obj)
             self.assertEqual(self.store.inventory(), {rel: 9})
+            self.assertEqual(self.store.get(rel, 9), self.obj.read_bytes())
             self.obj.write_bytes(b"changed!!")
             with self.assertRaises(FileExistsError):
                 self.store.put(rel, self.obj)

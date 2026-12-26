@@ -202,6 +202,7 @@ class Baidu:
         self.cfg = cfg
         self.base = f"/apps/{cfg['app_name']}/{cfg['folder']}"
         self.dirs = set()
+        self.ids = {}
 
     def _token(self):
         entry = _load(self.cache)
@@ -249,21 +250,39 @@ class Baidu:
                         stack.append(path)
                     else:
                         result[rel] = int(obj["size"])
+                        if "fs_id" in obj:
+                            self.ids[rel] = obj["fs_id"]
             except BaiduError as exc:
                 if not (directory == self.base and exc.code == -9):
                     raise
         return result
+
+    def get(self, rel, size):
+        target = self.base + "/" + _relative(rel)
+        if rel not in self.ids:
+            folder = target.rpartition("/")[0]
+            item = next((x for x in self._children(folder) if x["path"] == target), None)
+            if not item or item["isdir"] or int(item["size"]) != size:
+                raise BaiduError("remote object unavailable")
+            self.ids[rel] = item["fs_id"]
+        return self._download(self.ids[rel], size)
+
+    def _download(self, file_id, size):
+        meta = self._api("filemetas", endpoint=META, fsids=json.dumps([file_id]), dlink=1)
+        url = meta["list"][0]["dlink"]
+        if url.startswith("http://"):
+            url = "https://" + url[7:]
+        data = _request(url, {"access_token": self._token()}, limit=size + 1)
+        if len(data) != size:
+            raise BaiduError("short read")
+        return data
 
     def _verify_existing(self, target, data):
         folder = target.rpartition("/")[0]
         item = next((x for x in self._children(folder) if x["path"] == target), None)
         if not item or item["isdir"] or int(item["size"]) != len(data):
             raise BaiduError("remote conflict")
-        meta = self._api("filemetas", endpoint=META, fsids=json.dumps([item["fs_id"]]), dlink=1)
-        url = meta["list"][0]["dlink"]
-        if url.startswith("http://"):
-            url = "https://" + url[7:]
-        remote = _request(url, {"access_token": self._token()}, limit=len(data) + 1)
+        remote = self._download(item["fs_id"], len(data))
         if remote != data:
             raise BaiduError("remote conflict")
 
